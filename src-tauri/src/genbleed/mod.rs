@@ -77,13 +77,26 @@ pub fn wants_local(tool_id: &str, options: &serde_json::Value) -> bool {
 pub fn add_method(tools: &mut [crate::config::ToolDefinition]) {
     let Some(t) = tools.iter_mut().find(|t| t.id == "bleed") else { return };
     let Some(o) = t.options.iter_mut().find(|o| o.name == "method") else { return };
-    if o.choices.iter().any(|c| c.value.as_str() == Some(METHOD)) {
-        return;
-    }
-    o.choices.push(crate::config::OptionChoice {
+    if !o.choices.iter().any(|c| c.value.as_str() == Some(METHOD)) {
+        o.choices.push(crate::config::OptionChoice {
         value: serde_json::Value::String(METHOD.to_string()),
         label: crate::config::Bilingual { da: "Generativ (AI, på computeren)".into(), en: "Generative (AI, on this computer)".into() },
-    });
+        });
+    }
+    if !t.options.iter().any(|o| o.name == MARKS) {
+        t.options.push(crate::config::ToolOption {
+            name: MARKS.into(),
+            kind: "boolean".into(),
+            label: Some(crate::config::Bilingual { da: "Skæremærker".into(), en: "Crop marks".into() }),
+            default: serde_json::Value::Bool(true),
+            choices: vec![],
+            min: None,
+            max: None,
+            step: None,
+            required: false,
+            secret: false,
+        });
+    }
 }
 
 // ── the job queue between the watcher and the engine page ──
@@ -106,6 +119,9 @@ pub struct Job {
     fix: bool,
     /// Check: the AI's message for the customer in this language ("auto": the document's); "": none.
     summary: String,
+    /// Impose (step & repeat): the sheet and its settings, as the engine page's Job.impose.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    impose: Option<serde_json::Value>,
 }
 
 #[derive(Default)]
@@ -209,9 +225,27 @@ fn full_priority(w: &tauri::WebviewWindow) {
 
 /// Bleed made on this computer: the result's bytes and notes (e.g. the model wasn't there, so
 /// it was filled from the picture). `mm` from the catalogue's bleed_mm.
-pub async fn bleed(input: &Path, mm: f64, lang: &str) -> Result<Done, String> {
-    run(Job { kind: "bleed", path: input.to_string_lossy().to_string(), mm, how: "gen", lang: lang.to_string(), ..Default::default() }, input).await
+pub async fn bleed(input: &Path, mm: f64, marks: bool, lang: &str) -> Result<Done, String> {
+    run(Job { kind: "bleed", path: input.to_string_lossy().to_string(), mm, how: "gen", marks, lang: lang.to_string(), ..Default::default() }, input).await
 }
+
+/// Step & repeat on this computer (Desktop's Udskydning): one sheet per page, each page as many times
+/// as fits. `settings`: {paper, gapMm, marginMm, minMarginMm, bleed, marks}.
+pub async fn impose(input: &Path, settings: serde_json::Value, lang: &str) -> Result<Done, String> {
+    run(Job { kind: "impose", path: input.to_string_lossy().to_string(), lang: lang.to_string(), impose: Some(settings), ..Default::default() }, input).await
+}
+
+/// The catalogue's N-up Layout (`impose`) runs here when it is step & repeat ("repeat") one-sided:
+/// Desktop's Udskydning turns the pages when that fits more, marks the cuts between the copies, and
+/// may take the margin down a little to fit one more copy (it says so). Other orders and duplex go
+/// to pdf.dk as before.
+pub fn wants_local_impose(tool_id: &str, options: &serde_json::Value) -> bool {
+    let s = |k: &str| options.get(k).and_then(|v| v.as_str()).unwrap_or("");
+    tool_id == "impose" && s("order") == "repeat" && matches!(s("duplex"), "" | "none")
+}
+
+/// Crop marks on Add Bleed made on this computer (the server's methods add their own).
+pub const MARKS: &str = "marks";
 
 /// Tjek til tryk on this computer (Desktop's check, in the engine page): the verdict, the findings,
 /// the reports asked for.
@@ -482,7 +516,7 @@ pub fn start_test_hook(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let input = std::path::PathBuf::from(input);
         let t0 = std::time::Instant::now();
-        let code = match bleed(&input, mm, "en").await {
+        let code = match bleed(&input, mm, false, "en").await {
             Ok(done) => {
                 let out = input.with_file_name(format!("{}-genbleed.pdf", input.file_stem().and_then(|s| s.to_str()).unwrap_or("out")));
                 match std::fs::write(&out, &done.bytes) {

@@ -12,7 +12,8 @@ const form = ref<Record<string, unknown>>(
   Object.fromEntries(props.tool.options.map((o) => [o.name, props.values[o.name] ?? o.default])),
 );
 // Tjek til tryk: how bleed is made only matters when it fixes
-const visible = computed(() => props.tool.options.filter((o) => o.type !== "hidden" && !(props.tool.id === "preflight" && (o.name === "fix_bleed" || o.name === "marks") && !form.value.fix)));
+// Add Bleed: crop marks are a setting only for the bleed made on this computer (pdf.dk's methods add their own)
+const visible = computed(() => props.tool.options.filter((o) => o.type !== "hidden" && !(props.tool.id === "preflight" && (o.name === "fix_bleed" || o.name === "marks") && !form.value.fix) && !(props.tool.id === "bleed" && o.name === "marks" && form.value.method !== "generative")));
 const busy = ref(false);
 const error = ref("");
 

@@ -256,6 +256,10 @@ pub async fn run_tool(
     if crate::genbleed::wants_local(&tool.id, &tool.options) {
         return run_local_bleed(input, tool, output_dir).await;
     }
+    // N-up Layout as step & repeat: Desktop's Udskydning, on this computer
+    if crate::genbleed::wants_local_impose(&tool.id, &tool.options) {
+        return run_local_impose(input, tool, output_dir).await;
+    }
     // Tjek til tryk on a dropped file: it stays; the reports go next to it
     if crate::localcheck::is_local(&tool.id) {
         let done = crate::localcheck::run(input, &tool.options, None).await.map_err(crate::api::ApiError::ServerError)?;
@@ -266,6 +270,14 @@ pub async fn run_tool(
     let client = PdfDkClient::new(auth_token);
     let endpoint_id = tool.endpoint.as_deref().map(|e| e.trim_start_matches("/api/")).unwrap_or(&tool.id).to_string();
     let file_field = tool.file_field.clone().unwrap_or_else(|| "file".to_string());
+    // Add Bleed's "marks" is Flow's own (for the bleed made here): pdf.dk doesn't know it
+    let mut sent = tool.clone();
+    if tool.id == "bleed" {
+        if let Some(obj) = sent.options.as_object_mut() {
+            obj.remove(crate::genbleed::MARKS);
+        }
+    }
+    let tool = &sent;
 
     let job_uuid = crate::api::with_retry("Upload", 3, || client.process_file(input, &endpoint_id, &file_field, &tool.options)).await?;
     let job = crate::api::with_retry("Status", 3, || client.poll_job(&job_uuid)).await?;
@@ -298,7 +310,8 @@ async fn run_local_bleed(input: &Path, tool: &ToolConfig, output_dir: Option<&Pa
     let opt = |k: &str| tool.options.get(k).and_then(|v| v.as_str().map(String::from).or_else(|| v.as_f64().map(|f| f.to_string())));
     let mm: f64 = opt("bleed_mm").and_then(|v| v.parse().ok()).unwrap_or(3.0);
     let lang = if crate::genbleed::english() { "en" } else { "da" };
-    let done = crate::genbleed::bleed(input, mm, lang).await.map_err(crate::api::ApiError::ServerError)?;
+    let marks = tool.options.get(crate::genbleed::MARKS).and_then(|v| v.as_bool()).unwrap_or(true);
+    let done = crate::genbleed::bleed(input, mm, marks, lang).await.map_err(crate::api::ApiError::ServerError)?;
     for n in &done.notes {
         info!("{}: {}", input.display(), n);
         crate::add_log(&format!("{}: {}", input.file_name().and_then(|n| n.to_str()).unwrap_or(""), n));
@@ -312,6 +325,40 @@ async fn run_local_bleed(input: &Path, tool: &ToolConfig, output_dir: Option<&Pa
     }
     tokio::fs::write(&output_path, &done.bytes).await.map_err(|e| crate::api::ApiError::ServerError(e.to_string()))?;
     if !done.notes.is_empty() {
+        crate::genbleed::put_note(&output_path, done.notes.join(" "));
+    }
+    Ok(output_path)
+}
+
+/// N-up Layout as step & repeat, made on this computer (genbleed: Desktop's Udskydning in the engine
+/// page). The catalogue's settings: sheet ("SRA4" …), gap_mm, margin_mm, bleed_mm (> 0: the page's own
+/// bleed is used), marks. The margin may go down to 4 mm (never below what was asked, if less) when
+/// that fits one more copy – the job's note says so.
+async fn run_local_impose(input: &Path, tool: &ToolConfig, output_dir: Option<&Path>) -> Result<PathBuf, crate::api::ApiError> {
+    let o = &tool.options;
+    let num = |k: &str, d: f64| o.get(k).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.replace(',', ".").parse().ok()))).unwrap_or(d);
+    let margin = num("margin_mm", 5.0).max(0.0);
+    let settings = serde_json::json!({
+        "paper": o.get("sheet").and_then(|v| v.as_str()).unwrap_or("SRA3").to_ascii_lowercase(),
+        "gapMm": num("gap_mm", 0.0).max(0.0),
+        "marginMm": margin,
+        "minMarginMm": margin.min(4.0),
+        "bleed": num("bleed_mm", 3.0) > 0.0,
+        "marks": o.get("marks").and_then(|v| v.as_bool()).unwrap_or(true),
+    });
+    let lang = if crate::genbleed::english() { "en" } else { "da" };
+    let done = crate::genbleed::impose(input, settings, lang).await.map_err(crate::api::ApiError::ServerError)?;
+    let suffix = if lang == "en" { "imposed" } else { "udskudt" };
+    let output_path = get_output_path(input, tool, suffix, "pdf", output_dir);
+    if let Ok(mut set) = produced_outputs().lock() {
+        set.insert(output_path.clone());
+    }
+    if let Some(dir) = output_path.parent() {
+        let _ = tokio::fs::create_dir_all(dir).await;
+    }
+    tokio::fs::write(&output_path, &done.bytes).await.map_err(|e| crate::api::ApiError::ServerError(e.to_string()))?;
+    if !done.notes.is_empty() {
+        crate::add_log(&format!("{}: {}", input.file_name().and_then(|n| n.to_str()).unwrap_or(""), done.notes.join(" ")));
         crate::genbleed::put_note(&output_path, done.notes.join(" "));
     }
     Ok(output_path)
