@@ -255,8 +255,8 @@ async function disable(tool: ToolDefinition, entry: ToolConfig) {
             <div class="tc-folder-out">
               <span>{{ t("outputWhere") }}</span>
               <select class="tc-out" :value="outMode(entry)" :title="outTitle(entry)" @change="setOutput(tool, entry, ($event.target as HTMLSelectElement).value)">
-                <option value="subfolder">{{ t("outputSubfolder") }}</option>
-                <option value="same">{{ t("outputSame") }}</option>
+                <option value="subfolder">{{ tool.id === "preflight" ? t("outputVerdict") : t("outputSubfolder") }}</option>
+                <option v-if="tool.id !== 'preflight'" value="same">{{ t("outputSame") }}</option>
                 <option value="custom">{{ typeof entry.outputMode === "object" ? shortFolder(entry.outputMode.custom) : t("outputCustom") }}</option>
               </select>
             </div>
@@ -269,7 +269,7 @@ async function disable(tool: ToolDefinition, entry: ToolConfig) {
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><path d="M17 14v6M14 17h6"/></svg>
               {{ t("widgetShort") }}
             </button>
-            <a class="tc-web" href="#" :title="siteBase + bi(tool.web_path)" @click.prevent="openUrl(siteBase + bi(tool.web_path))">pdf.dk ↗</a>
+            <a v-if="bi(tool.web_path)" class="tc-web" href="#" :title="siteBase + bi(tool.web_path)" @click.prevent="openUrl(siteBase + bi(tool.web_path))">pdf.dk ↗</a>
           </div>
         </article>
       </div>

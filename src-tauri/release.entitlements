@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Add Bleed › Generative loads ONNX Runtime's library, downloaded with the image model and
+       signed by Microsoft, not by us (genbleed/lama.rs; genbleed/fillmodel.rs checks its SHA-256
+       first). The hardened runtime refuses another team's library without this. -->
+  <key>com.apple.security.cs.disable-library-validation</key><true/>
+</dict>
+</plist>

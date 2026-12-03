@@ -19,6 +19,16 @@ pub struct Job {
     /// reruns with that holder's CURRENT options instead of the tool card's.
     #[serde(default)]
     pub key: Option<String>,
+    /// Something to know about a result that went through (Add Bleed › Generative: the image
+    /// model wasn't there, so the bleed was filled from the picture).
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Tjek til tryk: "ok", "warn" or "error" (the activity list colours the job by it).
+    #[serde(default)]
+    pub verdict: Option<String>,
+    /// A failed job's code (errlog.rs, "E-7F3A2C"): shown with the error; the user can send it.
+    #[serde(default)]
+    pub code: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -47,6 +57,9 @@ impl Job {
             created_at: now(),
             completed_at: None,
             key: None,
+            note: None,
+            verdict: None,
+            code: None,
         }
     }
 
@@ -63,6 +76,8 @@ impl Job {
         self.status = JobStatus::Completed;
         self.output_file = Some(output_file.to_string());
         self.completed_at = Some(now());
+        self.note = crate::genbleed::take_note(output_file);
+        self.verdict = crate::genbleed::take_verdict(output_file);
     }
 
     pub fn set_failed(&mut self, error: &str) {

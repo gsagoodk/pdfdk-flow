@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "engine",
+  "description": "The hidden engine window (genbleed): PDF.dk Desktop's Tilføj bleed and Tjek til tryk, run for Add Bleed › Generative and the Tjek til tryk hot folder. It only calls Flow's engine_*, model and spell_* commands.",
+  "windows": [
+    "engine"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}

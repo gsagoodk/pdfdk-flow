@@ -24,6 +24,8 @@ const running = ref(false);
 const runningCount = ref(0);
 const progress = ref<{ done: number; total: number; file: string } | null>(null);
 const results = ref<FileResult[] | null>(null);
+// what the engine is doing now (Tjek til tryk, bleed: "Fylder side 2 af 4 …"), with how far it is
+const step = ref<{ text: string; frac: number | null } | null>(null);
 
 const signedIn = computed(() => !!auth.value?.isAuthenticated);
 const hasPro = computed(() => !!auth.value && auth.value.isPro);
@@ -94,6 +96,7 @@ async function handleDrop(paths: string[]) {
   runningCount.value = ok.length;
   progress.value = ok.length > 1 ? { done: 0, total: ok.length, file: baseName(ok[0]) } : null;
   results.value = null;
+  step.value = null;
   try {
     results.value = await invoke<FileResult[]>("widget_process", { id, paths: ok });
   } catch (e) {
@@ -101,6 +104,7 @@ async function handleDrop(paths: string[]) {
   } finally {
     running.value = false;
     progress.value = null;
+    step.value = null;
   }
 }
 
@@ -139,6 +143,7 @@ let unDrag: UnlistenFn | null = null;
 let unAuth: UnlistenFn | null = null;
 let unChanged: UnlistenFn | null = null;
 let unProgress: UnlistenFn | null = null;
+let unStep: UnlistenFn | null = null;
 
 onMounted(async () => {
   mq.addEventListener("change", onScheme);
@@ -147,6 +152,9 @@ onMounted(async () => {
   unChanged = await listen("widget-changed", load);
   unProgress = await listen<{ done: number; total: number; file: string; ok: boolean }>("widget-progress", (e) => {
     if (running.value && e.payload.total > 1) progress.value = { done: e.payload.done, total: e.payload.total, file: e.payload.file };
+  });
+  unStep = await listen<{ text: string; frac: number | null }>("engine-progress", (e) => {
+    if (running.value) step.value = e.payload;
   });
   unDrag = await getCurrentWebview().onDragDropEvent((e) => {
     if (e.payload.type === "enter" || e.payload.type === "over") dragOver.value = true;
@@ -159,7 +167,7 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => {
   mq.removeEventListener("change", onScheme);
-  unDrag?.(); unAuth?.(); unChanged?.(); unProgress?.();
+  unDrag?.(); unAuth?.(); unChanged?.(); unProgress?.(); unStep?.();
   if (authTimer) clearTimeout(authTimer);
 });
 </script>
@@ -191,7 +199,11 @@ onBeforeUnmount(() => {
         <p class="w-prog">{{ progress.done }} / {{ progress.total }}</p>
         <p class="w-prog-file">{{ progress.file }}</p>
       </template>
-      <p v-else>{{ t("widgetRunning", { n: runningCount }) }}</p>
+      <p v-else-if="!step">{{ t("widgetRunning", { n: runningCount }) }}</p>
+      <template v-if="step">
+        <div v-if="step.frac != null && !progress" class="w-bar"><span :style="{ width: Math.round(step.frac * 100) + '%' }"></span></div>
+        <p class="w-step">{{ step.text }}</p>
+      </template>
     </div>
     <div v-else-if="results" class="w-body w-res">
       <div class="w-list">
@@ -270,6 +282,7 @@ html[data-os="windows"][data-theme="dark"] .w.over { background: color-mix(in sr
 .w-bar { width: 70%; height: 5px; border-radius: 999px; background: color-mix(in srgb, var(--text) 12%, transparent); overflow: hidden; }
 .w-bar span { display: block; height: 100%; background: var(--acc); border-radius: 999px; transition: width .25s; }
 .w-prog { margin: 0; font-size: 13px; font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; }
+.w-step { margin: 0; font-size: 11px; color: var(--muted); max-width: 92%; text-align: center; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .w-prog-file { margin: 0; font-size: 10.5px; color: var(--muted); max-width: 90%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .w-spin { width: 26px; height: 26px; border-radius: 50%; border: 2.5px solid color-mix(in srgb, var(--acc) 25%, transparent); border-top-color: var(--acc); animation: w-rot .8s linear infinite; }
 @keyframes w-rot { to { transform: rotate(360deg); } }

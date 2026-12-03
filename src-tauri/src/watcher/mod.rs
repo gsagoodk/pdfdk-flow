@@ -215,6 +215,18 @@ impl FolderWatcher {
 /// Run one file through the tool of its folder: upload, wait, download,
 /// then park the original in Originals/.
 pub async fn process_file_event(event: FileEvent, auth_token: Option<String>) -> Result<PathBuf, crate::api::ApiError> {
+    // Tjek til tryk: the file itself is sorted into Klar/Advarsler/Fejl (no Originals copy)
+    if crate::localcheck::is_local(&event.tool_config.id) {
+        let base = match &event.tool_config.output_mode {
+            OutputMode::Custom(c) => PathBuf::from(c),
+            _ => hot_folder_of(&event.path),
+        };
+        let done = crate::localcheck::run(&event.path, &event.tool_config.options, Some(&base)).await.map_err(crate::api::ApiError::ServerError)?;
+        clear_failed(&event.path).await;
+        crate::genbleed::put_note(&done.output, done.summary);
+        crate::genbleed::put_verdict(&done.output, done.verdict);
+        return Ok(done.output);
+    }
     let output = run_tool(&event.path, &event.tool_config, auth_token, None).await?;
     clear_failed(&event.path).await;
     if let Err(e) = move_to_originals(&event.path).await {
@@ -240,6 +252,17 @@ pub async fn run_tool(
     auth_token: Option<String>,
     output_dir: Option<&Path>,
 ) -> Result<PathBuf, crate::api::ApiError> {
+    // Add Bleed › Generative (AI, on this computer): made here, never sent to pdf.dk
+    if crate::genbleed::wants_local(&tool.id, &tool.options) {
+        return run_local_bleed(input, tool, output_dir).await;
+    }
+    // Tjek til tryk on a dropped file: it stays; the reports go next to it
+    if crate::localcheck::is_local(&tool.id) {
+        let done = crate::localcheck::run(input, &tool.options, None).await.map_err(crate::api::ApiError::ServerError)?;
+        crate::genbleed::put_note(&done.output, done.summary);
+        crate::genbleed::put_verdict(&done.output, done.verdict);
+        return Ok(done.output);
+    }
     let client = PdfDkClient::new(auth_token);
     let endpoint_id = tool.endpoint.as_deref().map(|e| e.trim_start_matches("/api/")).unwrap_or(&tool.id).to_string();
     let file_field = tool.file_field.clone().unwrap_or_else(|| "file".to_string());
@@ -267,6 +290,30 @@ pub async fn run_tool(
         set.insert(output_path.clone());
     }
     crate::api::with_retry("Download", 3, || client.download_result(&job_uuid, &output_path)).await?;
+    Ok(output_path)
+}
+
+/// Add Bleed made on this computer (genbleed: PDF.dk Desktop's engine in a hidden window).
+async fn run_local_bleed(input: &Path, tool: &ToolConfig, output_dir: Option<&Path>) -> Result<PathBuf, crate::api::ApiError> {
+    let opt = |k: &str| tool.options.get(k).and_then(|v| v.as_str().map(String::from).or_else(|| v.as_f64().map(|f| f.to_string())));
+    let mm: f64 = opt("bleed_mm").and_then(|v| v.parse().ok()).unwrap_or(3.0);
+    let lang = if crate::genbleed::english() { "en" } else { "da" };
+    let done = crate::genbleed::bleed(input, mm, lang).await.map_err(crate::api::ApiError::ServerError)?;
+    for n in &done.notes {
+        info!("{}: {}", input.display(), n);
+        crate::add_log(&format!("{}: {}", input.file_name().and_then(|n| n.to_str()).unwrap_or(""), n));
+    }
+    let output_path = get_output_path(input, tool, "bleed", "pdf", output_dir);
+    if let Ok(mut set) = produced_outputs().lock() {
+        set.insert(output_path.clone());
+    }
+    if let Some(dir) = output_path.parent() {
+        let _ = tokio::fs::create_dir_all(dir).await;
+    }
+    tokio::fs::write(&output_path, &done.bytes).await.map_err(|e| crate::api::ApiError::ServerError(e.to_string()))?;
+    if !done.notes.is_empty() {
+        crate::genbleed::put_note(&output_path, done.notes.join(" "));
+    }
     Ok(output_path)
 }
 

@@ -109,6 +109,27 @@ export interface Job {
   error: string | null;
   createdAt: number;
   completedAt: number | null;
+  /** Something to know about a result that went through (e.g. generative bleed without the model). */
+  note?: string | null;
+  /** Tjek til tryk: the file's verdict. */
+  verdict?: "ok" | "warn" | "error" | null;
+  /** A failed job's code (errlog.rs): shown with the error, and the user can send it. */
+  code?: string | null;
+}
+
+/** A failure kept in errors.log (errlog.rs), as the report dialog shows it. */
+export interface Incident {
+  id: string;
+  time: string;
+  tool: string;
+  op?: string;
+  shown: string;
+  error: { name: string; message: string; stack?: string | null };
+  opts?: Record<string, unknown>;
+  env: Record<string, unknown>;
+  file?: { kind: string; size: string };
+  /** The failed file, when it is still there: offered to send along (never logged). */
+  fileOffer?: { name: string; bytes: number } | null;
 }
 
 export interface FileResult {

@@ -1,6 +1,6 @@
 [package]
 name = "pdfdk-flow"
-version = "0.6.5"
+version = "0.6.6"
 description = "PDF.dk Flow - watched folders, open-with and drag-and-drop for every pdf.dk tool"
 authors = ["PDF.dk"]
 edition = "2021"
@@ -11,6 +11,16 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# build.rs reads the Swift compiler's answer about where its libraries are (the Apple AI bridge).
+serde_json = "1"
+
+[features]
+default = []
+# Tjek til tryk's AI summary with an open model file run by llama.cpp (Windows; Macs use Apple's
+# model) – as PDF.dk Desktop. Needs cmake and a C++ compiler to build.
+llama = ["dep:llama-cpp-2"]
+# …on the graphics card through Vulkan (Windows). Needs the Vulkan SDK to build.
+vulkan = ["llama", "llama-cpp-2/vulkan"]
 
 [dependencies]
 # Tauri core
@@ -53,10 +63,28 @@ chrono = "0.4"
 tauri-plugin-deep-link = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tokio-util = { version = "0.7", features = ["io"] }
+
+# Add Bleed › Generative (AI, on this computer): the image model run natively, as in PDF.dk
+# Desktop (genbleed/lama.rs). The ONNX Runtime library isn't bundled; it is downloaded with the
+# model (genbleed/fillmodel.rs). api-24: the oldest library loaded is Windows' DirectML build.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "coreml", "directml", "api-24"] }
 url = "2"
+# llama.cpp, for the open AI model (only with the `llama` feature – as PDF.dk Desktop).
+llama-cpp-2 = { version = "0.1.161", optional = true, default-features = false }
 tauri-plugin-drag = "2"
 window-vibrancy = "0.6"
 sys-locale = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"   # desktop-level widget windows (NSWindow level + collection behaviour)
+# Tjek til tryk's spelling: macOS's own spell checker (spell.rs, as in PDF.dk Desktop)
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSSpellChecker"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSRange"] }
+
+[target.'cfg(windows)'.dependencies]
+# Tjek til tryk's spelling: Windows' own spell checker (spell.rs)
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_Globalization"] }
+
+[target.'cfg(windows)'.dependencies.libloading]
+# DirectML.dll loaded from the model's folder before ONNX Runtime (genbleed/lama.rs)
+version = "0.8"

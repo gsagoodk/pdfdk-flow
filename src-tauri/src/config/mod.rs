@@ -415,13 +415,46 @@ impl AppConfig {
 
 // ---------------------------------------------------------------- files
 
+/// The app's identifier (from tauri.conf or a test build's --config), set at start.
+pub static IDENTIFIER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 /// The app's own folder (settings, the kept licence).
 pub fn app_dir() -> Result<PathBuf, ConfigError> {
     app_config_dir()
 }
 
 fn app_config_dir() -> Result<PathBuf, ConfigError> {
+    // Test runs (PDFDK_FLOW_CONFIG_DIR): their own settings, never the user's watched folders.
+    if let Some(d) = std::env::var_os("PDFDK_FLOW_CONFIG_DIR") {
+        let d = PathBuf::from(d);
+        fs::create_dir_all(&d)?;
+        return Ok(d);
+    }
     let config_dir = dirs::config_dir().ok_or(ConfigError::NoConfigDir)?;
+    // A test build (id dk.pdf.flow.test) keeps its own settings: running beside the released app,
+    // the two saved over each other's widgets and watched folders. It starts signed in as the
+    // released app is (the sign-in copied once) – never with its folders, which both would watch.
+    if let Some(id) = IDENTIFIER.get().filter(|id| id.ends_with(".test")) {
+        let dir = config_dir.join(id);
+        fs::create_dir_all(&dir)?;
+        let main = config_dir.join("dk.pdf.flow");
+        if !dir.join("config.json").exists() {
+            if let Some(mut v) = fs::read_to_string(main.join("config.json")).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) {
+                // the tools' settings kept, their folders and the widgets not; not started at login
+                if let Some(tools) = v.get_mut("tools").and_then(|t| t.as_array_mut()) {
+                    for t in tools {
+                        t["folderPath"] = serde_json::Value::Null;
+                        t["enabled"] = false.into();
+                    }
+                }
+                v["widgets"] = serde_json::json!([]);
+                v["general"]["startOnLogin"] = false.into();
+                let _ = fs::write(dir.join("config.json"), v.to_string());
+            }
+            let _ = fs::copy(main.join("licence.txt"), dir.join("licence.txt"));
+        }
+        return Ok(dir);
+    }
     let app_config_dir = config_dir.join("dk.pdf.flow");
     // Until 0.6 the app's id was dk.pdf.desktop: settings and sign-in move over once.
     let old = config_dir.join("dk.pdf.desktop");

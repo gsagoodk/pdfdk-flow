@@ -5,8 +5,12 @@
 mod api;
 mod auth;
 mod config;
+mod errlog;
+mod genbleed;
 mod licence;
+mod localcheck;
 mod processor;
+mod spell;
 mod watcher;
 mod widgets;
 
@@ -64,6 +68,17 @@ fn job_update(id: &str, f: impl FnOnce(&mut processor::Job)) {
     }
 }
 
+/// A job failed: recorded with a code (errlog.rs), the job marked with the error and the code.
+async fn fail_job(app: &AppHandle, job_id: &str, tc: &ToolConfig, label: &str, input: &Path, msg: &str) -> String {
+    let via = if tc.key.starts_with("widget:") { "widget" } else if tc.folder_path.is_some() { "folder" } else { "drop" };
+    let code = errlog::record(app, errlog::Ctx { tool_id: &tc.id, tool: label, options: &tc.options, input, message: msg, via }).await;
+    job_update(job_id, |j| {
+        j.set_failed(msg);
+        j.code = Some(code.clone());
+    });
+    code
+}
+
 // ------------------------------------------------------------- app state
 
 pub struct AppState {
@@ -117,8 +132,14 @@ fn spawn_event_loop(app: AppHandle, state_auth: Arc<RwLock<auth::AuthState>>, st
             match watcher::process_file_event(event.clone(), token).await {
                 Ok(output_path) => {
                     add_log(&format!("OK: {} → {:?}", file_name, output_path));
+                    // Tjek til tryk says its verdict
+                    let note = genbleed::peek_note(&output_path.to_string_lossy());
                     job_update(&job_id, |j| j.set_completed(&output_path.to_string_lossy()));
-                    notify(&app, &state_cfg, &format!("{} · PDF.dk", label), &if lang == "en" { format!("{} is done", file_name) } else { format!("{} er færdig", file_name) });
+                    let body = match note {
+                        Some(n) if localcheck::is_local(&event.tool_id) => format!("{}: {}", file_name, n),
+                        _ => if lang == "en" { format!("{} is done", file_name) } else { format!("{} er færdig", file_name) },
+                    };
+                    notify(&app, &state_cfg, &format!("{} · PDF.dk", label), &body);
                 }
                 Err(e) => {
                     let msg = e.to_string();
@@ -126,15 +147,14 @@ fn spawn_event_loop(app: AppHandle, state_auth: Arc<RwLock<auth::AuthState>>, st
                     if matches!(e, api::ApiError::AppsRequired(_) | api::ApiError::DeviceElsewhere(_)) {
                         refresh_pro(&app, &state_auth).await;
                     }
+                    let code = fail_job(&app, &job_id, &event.tool_config, &label, &event.path, &msg).await;
                     // Out of the hot folder into Failed/, with a job file PDF.dk Client can show.
                     let parked = watcher::park_failed(&event.path, &event.tool_config, &label, &msg).await;
-                    job_update(&job_id, |j| {
-                        j.set_failed(&msg);
-                        if let Some(p) = &parked {
-                            j.input_file = p.to_string_lossy().into_owned();
-                        }
-                    });
-                    notify(&app, &state_cfg, &format!("{} · PDF.dk", label), &format!("{}: {}", file_name, msg));
+                    if let Some(p) = &parked {
+                        errlog::set_path(&code, p);
+                        job_update(&job_id, |j| j.input_file = p.to_string_lossy().into_owned());
+                    }
+                    notify(&app, &state_cfg, &format!("{} · PDF.dk", label), &format!("{}: {} ({})", file_name, msg, code));
                 }
             }
         }
@@ -165,6 +185,7 @@ async fn save_config(app: AppHandle, state: tauri::State<'_, AppState>, new_conf
         *config = new_config.clone();
     }
     config::save_config(&new_config).map_err(|e| e.to_string())?;
+    genbleed::set_lang(&new_config.general.language);
     // start-at-login follows the setting
     let al = app.autolaunch();
     let res = if new_config.general.start_on_login { al.enable() } else { al.disable() };
@@ -342,6 +363,7 @@ async fn retry_job(app: AppHandle, state: tauri::State<'_, AppState>, job_id: St
     };
     let token = state.auth.read().await.token.clone();
     job_update(&job_id, |j| { j.status = processor::JobStatus::Processing; j.error = None; j.output_file = None; });
+    let entry_for_log = entry.clone();
     let result = match entry {
         Some(tc) => watcher::process_file_event(watcher::FileEvent { path: input.clone(), tool_id: tc.id.clone(), tool_config: tc }, token).await,
         None => {
@@ -361,7 +383,13 @@ async fn retry_job(app: AppHandle, state: tauri::State<'_, AppState>, job_id: St
             Ok(())
         }
         Err(e) => {
-            job_update(&job_id, |j| j.set_failed(&e.to_string()));
+            match &entry_for_log {
+                Some(tc) => {
+                    let label = job.tool_name.clone();
+                    fail_job(&app, &job_id, tc, &label, &input, &e.to_string()).await;
+                }
+                None => job_update(&job_id, |j| j.set_failed(&e.to_string())),
+            }
             add_log(&format!("Retry FAILED: {} — {}", file_name, e));
             Err(e.to_string())
         }
@@ -522,6 +550,9 @@ async fn get_available_tools(state: tauri::State<'_, AppState>, refresh: Option<
             }
         }
     };
+    let mut tools = tools;
+    genbleed::add_method(&mut tools);
+    localcheck::add_tool(&mut tools);
     let mut cat = state.catalog.write().await;
     *cat = tools.clone();
     Ok(tools)
@@ -721,7 +752,7 @@ pub(crate) async fn run_files(app: &AppHandle, state: &AppState, tc: ToolConfig,
                 vec![FileResult { input: paths.join(", "), output: Some(out.to_string_lossy().to_string()), error: None }]
             }
             Err(e) => {
-                job_update(&job_id, |j| j.set_failed(&e.to_string()));
+                fail_job(app, &job_id, &tc, &label, &inputs[0], &e.to_string()).await;
                 vec![FileResult { input: paths.join(", "), output: None, error: Some(e.to_string()) }]
             }
         };
@@ -743,7 +774,7 @@ pub(crate) async fn run_files(app: &AppHandle, state: &AppState, tc: ToolConfig,
                 true
             }
             Err(e) => {
-                job_update(&job_id, |j| j.set_failed(&e.to_string()));
+                fail_job(app, &job_id, &tc, &label, &path, &e.to_string()).await;
                 results.push(FileResult { input: p, output: None, error: Some(e.to_string()) });
                 false
             }
@@ -974,10 +1005,15 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))
         .setup(move |app| {
+            let _ = config::IDENTIFIER.set(app.config().identifier.clone());
             let config = config::load_config().unwrap_or_default();
             refresh_login_item(app, config.general.start_on_login);
             let start_minimized = config.general.start_minimized && std::env::args().any(|a| a == "--minimized");
-            let cached = config::load_cached_catalog().map(|c| c.tools).unwrap_or_default();
+            let mut cached = config::load_cached_catalog().map(|c| c.tools).unwrap_or_default();
+            genbleed::add_method(&mut cached);
+            localcheck::add_tool(&mut cached);
+            genbleed::set_lang(&config.general.language);
+            genbleed::init(app.handle());
 
             app.manage(AppState {
                 config: Arc::new(RwLock::new(config)),
@@ -1027,6 +1063,19 @@ pub fn run() {
                     }
                 });
                 widgets::start_test_hook(app.handle());
+                genbleed::start_test_hook(app.handle());
+                localcheck::start_test_hook(app.handle());
+                // Test runs only (PDFDK_WATCH_TEST with PDFDK_FLOW_CONFIG_DIR): the test config's
+                // folders are watched without signing in, to try the hot-folder path itself.
+                if std::env::var_os("PDFDK_WATCH_TEST").is_some() && std::env::var_os("PDFDK_FLOW_CONFIG_DIR").is_some() {
+                    let h = app.handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        let st = h.state::<AppState>();
+                        if let Err(e) = start_watchers(h.clone(), st).await {
+                            add_log(&format!("PDFDK_WATCH_TEST: {e}"));
+                        }
+                    });
+                }
             }
 
             info!("PDF.dk Flow started");
@@ -1069,6 +1118,32 @@ pub fn run() {
             widgets::widget_process,
             widgets::widget_show_main,
             widgets::widget_open_options,
+            genbleed::engine_next,
+            genbleed::engine_read,
+            genbleed::engine_progress,
+            genbleed::engine_done,
+            genbleed::engine_failed,
+            errlog::get_incidents,
+            errlog::open_log_dir,
+            errlog::report_send,
+            genbleed::engine_attach,
+            spell::spell_check,
+            spell::spell_languages,
+            genbleed::ai::ai_status,
+            genbleed::ai::ai_generate,
+            genbleed::ai::ai_stop,
+            genbleed::ai::ai_prewarm,
+            genbleed::ai::model::ai_model_download,
+            genbleed::ai::model::ai_model_cancel,
+            genbleed::ai::model::ai_model_delete,
+            genbleed::fillmodel::fill_model_status,
+            genbleed::fillmodel::fill_model_download,
+            genbleed::fillmodel::fill_model_cancel,
+            genbleed::fillmodel::fill_model_read,
+            genbleed::fillmodel::fill_model_delete,
+            genbleed::lama::lama_start,
+            genbleed::lama::lama_run,
+            genbleed::lama::lama_stop,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -1082,6 +1157,11 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         if let RunEvent::Reopen { .. } = &event {
             show_main(app_handle);
+        }
+        // The open AI model let go first: llama.cpp's Metal clean-up at exit aborts the app while a
+        // model's buffers are still alive (as in PDF.dk Desktop).
+        if let RunEvent::Exit = &event {
+            genbleed::ai::free();
         }
         let _ = (&event, app_handle);
     });
