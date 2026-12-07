@@ -66,6 +66,8 @@ onMounted(async () => {
   refresh();
   timer = setInterval(refresh, 2000);
   unStep = await listen<{ text: string }>("engine-progress", (e) => (step.value = e.payload.text));
+  // opened mid-job: the step it is at, not a bare spinner until the next one (a tile can take a minute)
+  if (!step.value) step.value = (await invoke<string | null>("engine_step").catch(() => null)) ?? "";
 });
 onBeforeUnmount(() => { if (timer) clearInterval(timer); unStep?.(); });
 watch(showLogs, (v) => { if (v) refresh(); });

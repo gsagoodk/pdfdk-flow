@@ -1,6 +1,6 @@
 [package]
 name = "pdfdk-flow"
-version = "0.6.9"
+version = "0.6.10"
 description = "PDF.dk Flow - watched folders, open-with and drag-and-drop for every pdf.dk tool"
 authors = ["PDF.dk"]
 edition = "2021"
@@ -66,8 +66,12 @@ tokio-util = { version = "0.7", features = ["io"] }
 
 # Add Bleed › Generative (AI, on this computer): the image model run natively, as in PDF.dk
 # Desktop (genbleed/lama.rs). The ONNX Runtime library isn't bundled; it is downloaded with the
-# model (genbleed/fillmodel.rs). api-24: the oldest library loaded is Windows' DirectML build.
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "coreml", "directml", "api-24"] }
+# model (genbleed/fillmodel.rs). api-23: the oldest library loaded is Intel Macs' 1.23.2 (Microsoft's
+# last Intel Mac build); newer libraries answer for the older API too.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "coreml", "directml", "api-23"] }
+# Intel Macs' runtime comes as Microsoft's release archive (.tgz): unpacked once after download.
+flate2 = "1"
+tar = "0.4"
 url = "2"
 # llama.cpp, for the open AI model (only with the `llama` feature – as PDF.dk Desktop).
 llama-cpp-2 = { version = "0.1.161", optional = true, default-features = false }

@@ -51,7 +51,7 @@ const WASM: File = (
 
 /// The native runtime, Microsoft's release builds unchanged. Mac: libonnxruntime.dylib from the
 /// NuGet package Microsoft.ML.OnnxRuntime 1.31.1 (runtimes/osx-arm64/native; with CoreML, signed
-/// by Microsoft). There is no Intel Mac build: those use the web runtime.
+/// by Microsoft). Intel Macs: INTEL_ORT below.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const FILES: &[File] = &[
     MODEL,
@@ -86,8 +86,44 @@ const FILES: &[File] = &[
         17_328_152,
     ),
 ];
-#[cfg(not(any(all(target_os = "macos", target_arch = "aarch64"), all(windows, target_arch = "x86_64"))))]
+/// Intel Macs: libonnxruntime.1.23.2.dylib from Microsoft's release archive
+/// onnxruntime-osx-x86_64-1.23.2.tgz (github.com/microsoft/onnxruntime, v1.23.2 – the last version
+/// with an Intel Mac build; macOS 13.4 or later), fetched from Microsoft and unpacked here (ARCHIVE).
+/// Run on the processor (lama.rs): some 10–20× WebAssembly on one core. Older macOS can't load it
+/// and keeps the web runtime. An extra: without it the model is still "installed" (it was
+/// downloaded before 0.6.10), and it is fetched in the background the first time it's missing.
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+const INTEL_ORT: File = (
+    "ort",
+    "onnxruntime-1.23.2-osx-x86_64.dylib",
+    "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-x86_64-1.23.2.tgz",
+    "8c9c78de65ea3786f987c0d980e9c1b13a3a5fbc6b3e2965ba05b450e6e4c054",
+    11_676_322,
+);
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+const FILES: &[File] = &[MODEL, WASM, INTEL_ORT];
+#[cfg(not(any(target_os = "macos", all(windows, target_arch = "x86_64"))))]
 const FILES: &[File] = &[MODEL, WASM];
+
+/// A file fetched as an archive: (file name, the archive's SHA-256, the file's path in it).
+const ARCHIVES: &[(&str, &str, &str)] = &[(
+    "onnxruntime-1.23.2-osx-x86_64.dylib",
+    "d10359e16347b57d9959f7e80a225a5b4a66ed7d7e007274a15cae86836485a6",
+    "onnxruntime-osx-x86_64-1.23.2/lib/libonnxruntime.1.23.2.dylib",
+)];
+
+/// Files the model doesn't need to count as downloaded (Intel Macs' runtime); always in Flow's
+/// own folder.
+fn extra(f: &File) -> bool {
+    ARCHIVES.iter().any(|a| a.0 == f.1)
+}
+fn required() -> impl Iterator<Item = &'static File> {
+    FILES.iter().filter(|f| !extra(f))
+}
+/// Where a file is read from.
+fn path_of(app: &AppHandle, f: &File) -> PathBuf {
+    if extra(f) { own_dir(app) } else { dir(app) }.join(f.1)
+}
 
 /// For lama.rs: the runtime library, what must be loaded before it, the model, and CoreML's cache
 /// folder. None where there is no native runtime.
@@ -95,14 +131,13 @@ pub fn native_files(app: &AppHandle) -> Option<(PathBuf, Vec<PathBuf>, PathBuf, 
     let d = dir(app);
     let lib = FILES.iter().find(|f| f.0 == "ort")?;
     let preload = FILES.iter().filter(|f| f.0 == "dml").map(|f| d.join(f.1)).collect();
-    Some((d.join(lib.1), preload, d.join(MODEL.1), own_dir(app).join("coreml-cache")))
+    Some((path_of(app, lib), preload, d.join(MODEL.1), own_dir(app).join("coreml-cache")))
 }
 
 /// The native libraries are still the ones checked at download: they are loaded into the app
 /// (with library validation off on a Mac), so a changed file must not be.
 pub fn native_unchanged(app: &AppHandle) -> bool {
-    let d = dir(app);
-    FILES.iter().filter(|f| f.0 == "ort" || f.0 == "dml").all(|f| sha256(&d.join(f.1)).is_ok_and(|s| s.eq_ignore_ascii_case(f.3)))
+    FILES.iter().filter(|f| f.0 == "ort" || f.0 == "dml").all(|f| sha256(&path_of(app, f)).is_ok_and(|s| s.eq_ignore_ascii_case(f.3)))
 }
 
 static DOWNLOADING: AtomicBool = AtomicBool::new(false);
@@ -117,14 +152,14 @@ fn own_dir(app: &AppHandle) -> PathBuf {
 /// there in the size this list names – the same version. Read only.
 fn desktop_dir() -> Option<PathBuf> {
     let d = dirs::data_dir()?.join("dk.pdf.client").join("ai");
-    FILES.iter().all(|f| std::fs::metadata(d.join(f.1)).is_ok_and(|m| m.is_file() && m.len() == f.4)).then_some(d)
+    required().all(|f| std::fs::metadata(d.join(f.1)).is_ok_and(|m| m.is_file() && m.len() == f.4)).then_some(d)
 }
 
 /// Where the files are read from: Flow's own copy when complete, else Desktop's, else Flow's
 /// (to download into).
 fn dir(app: &AppHandle) -> PathBuf {
     let own = own_dir(app);
-    if FILES.iter().all(|f| own.join(f.1).is_file()) {
+    if required().all(|f| own.join(f.1).is_file()) {
         return own;
     }
     desktop_dir().unwrap_or(own)
@@ -133,7 +168,7 @@ fn dir(app: &AppHandle) -> PathBuf {
 /// Whether the files are Desktop's copy (Indstillinger says so, and there is nothing to delete).
 pub fn shared_with_desktop(app: &AppHandle) -> bool {
     let own = own_dir(app);
-    !FILES.iter().all(|f| own.join(f.1).is_file()) && desktop_dir().is_some()
+    !required().all(|f| own.join(f.1).is_file()) && desktop_dir().is_some()
 }
 
 #[derive(serde::Serialize)]
@@ -152,14 +187,13 @@ pub struct Status {
 
 #[tauri::command]
 pub fn fill_model_status(app: AppHandle) -> Status {
-    let d = dir(&app);
     let size = |p: PathBuf| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
     let mut bytes = 0;
     let mut installed = true;
-    for &(_, name, ..) in FILES {
-        let p = d.join(name);
-        installed &= p.is_file();
-        bytes += size(p) + size(d.join(format!("{name}.part")));
+    for f in FILES {
+        let p = path_of(&app, f);
+        installed &= extra(f) || p.is_file();
+        bytes += size(p) + size(own_dir(&app).join(format!("{}.part", f.1)));
     }
     let shared = shared_with_desktop(&app);
     Status { installed, bytes: if shared { 0 } else { bytes }, download_bytes: FILES.iter().map(|f| f.4).sum(), downloading: DOWNLOADING.load(Ordering::Relaxed), shared }
@@ -291,6 +325,28 @@ async fn fetch(app: &AppHandle, name: &str, url: &str, want: &str, before: u64, 
     let _ = on_progress.send(Progress { done: before + done, total, phase: "check" });
     let p2 = part.clone();
     let sum = tauri::async_runtime::spawn_blocking(move || sha256(&p2)).await.map_err(|e| failed(&e))?.map_err(|e| failed(&e))?;
+    // an archive: its own checksum, then the one file taken out of it, checked as well
+    if let Some(&(_, archive_sum, member)) = ARCHIVES.iter().find(|a| a.0 == name) {
+        let ok = sum.eq_ignore_ascii_case(archive_sum);
+        let (p2, out) = (part.clone(), d.join(format!("{name}.unpacked")));
+        let out2 = out.clone();
+        let unpacked = if ok { tauri::async_runtime::spawn_blocking(move || unpack(&p2, member, &out2)).await.map_err(|e| failed(&e))? } else { Ok(()) };
+        let _ = std::fs::remove_file(&part);
+        if let Err(e) = unpacked {
+            let _ = std::fs::remove_file(&out);
+            return Err(failed(&e));
+        }
+        let good = ok && sha256(&out).is_ok_and(|s| s.eq_ignore_ascii_case(want));
+        if !good {
+            let _ = std::fs::remove_file(&out);
+            return Err(l!(
+                "Den hentede billedmodel var ikke den rigtige (kontrolsummen passer ikke) og er slettet. Prøv igen.",
+                "The downloaded image model wasn't the right one (the checksum doesn't match) and was deleted. Try again."
+            )
+            .into());
+        }
+        return std::fs::rename(&out, &target).map_err(|e| failed(&e));
+    }
     if !sum.eq_ignore_ascii_case(want) {
         let _ = std::fs::remove_file(&part);
         return Err(l!(
@@ -301,6 +357,42 @@ async fn fetch(app: &AppHandle, name: &str, url: &str, want: &str, before: u64, 
     }
     std::fs::rename(&part, &target).map_err(|e| failed(&e))?;
     Ok(())
+}
+
+/// One file out of a .tgz.
+fn unpack(archive: &std::path::Path, member: &str, out: &std::path::Path) -> std::io::Result<()> {
+    let mut t = tar::Archive::new(flate2::read::GzDecoder::new(std::fs::File::open(archive)?));
+    for e in t.entries()? {
+        let mut e = e?;
+        // Microsoft's archives name their files "./onnxruntime-…"
+        let path = e.path()?.components().filter(|c| !matches!(c, std::path::Component::CurDir)).collect::<PathBuf>();
+        if path == std::path::Path::new(member) {
+            let mut f = std::fs::File::create(out)?;
+            std::io::copy(&mut e, &mut f)?;
+            return f.flush();
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::NotFound, member.to_string()))
+}
+
+/// Intel Macs: the runtime fetched in the background when the model is there but it isn't (models
+/// downloaded before 0.6.10) – the next generative bleed runs natively. Quietly nothing on failure.
+pub fn fetch_extras(app: &AppHandle) {
+    let missing: Vec<&'static File> = FILES.iter().filter(|f| extra(f) && !own_dir(app).join(f.1).is_file()).collect();
+    if missing.is_empty() || !required().all(|f| dir(app).join(f.1).is_file()) || DOWNLOADING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let quiet: Channel<Progress> = Channel::new(|_| Ok(()));
+        for f in missing {
+            match fetch(&app, f.1, f.2, f.3, 0, f.4, &quiet).await {
+                Ok(()) => crate::add_log(&format!("Generative bleed: {} downloaded (the model runs natively from now on)", f.1)),
+                Err(e) => crate::add_log(&format!("Generative bleed: {} not downloaded: {e}", f.1)),
+            }
+        }
+        DOWNLOADING.store(false, Ordering::SeqCst);
+    });
 }
 
 fn sha256(p: &std::path::Path) -> std::io::Result<String> {

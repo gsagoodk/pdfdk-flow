@@ -1121,6 +1121,7 @@ pub fn run() {
             genbleed::engine_next,
             genbleed::engine_read,
             genbleed::engine_progress,
+            genbleed::engine_step,
             genbleed::engine_done,
             genbleed::engine_failed,
             errlog::get_incidents,

@@ -122,6 +122,10 @@ pub struct Job {
     /// Impose (step & repeat): the sheet and its settings, as the engine page's Job.impose.
     #[serde(skip_serializing_if = "Option::is_none")]
     impose: Option<serde_json::Value>,
+    /// Bleed › Generativ: most minutes left before the page makes it with Fyld instead (test runs
+    /// set it with PDFDK_GEN_LIMIT_MIN; else the page's own 10).
+    #[serde(rename = "genLimitMin", skip_serializing_if = "Option::is_none")]
+    gen_limit_min: Option<f64>,
 }
 
 #[derive(Default)]
@@ -266,6 +270,7 @@ async fn run(mut job: Job, input: &Path) -> Result<Done, String> {
     rx_made.await.map_err(|e| e.to_string())??;
 
     let id = uuid::Uuid::new_v4().to_string();
+    job.gen_limit_min = std::env::var("PDFDK_GEN_LIMIT_MIN").ok().and_then(|v| v.parse().ok());
     allow_path(input);
     let (tx, rx) = oneshot::channel();
     {
@@ -354,6 +359,13 @@ pub fn engine_progress(id: String, text: String, frac: Option<f64>) -> bool {
     let Ok(mut q) = queue().lock() else { return false };
     q.progress.insert(id.clone(), (text, frac));
     q.stopped.contains(&id)
+}
+
+/// What the engine is doing now (the activity list asks when it opens; the events say the rest).
+#[tauri::command]
+pub fn engine_step() -> Option<String> {
+    let q = queue().lock().ok()?;
+    q.progress.values().next().map(|(t, _)| t.clone())
 }
 
 #[derive(Clone, serde::Serialize)]

@@ -39,7 +39,9 @@ impl Provider {
     }
     /// The graphics card's provider here, if any.
     pub fn gpu() -> Option<Provider> {
-        if cfg!(target_os = "macos") {
+        // Intel Macs: the processor (Apple's graphics layer refuses parts of the model there –
+        // "MPSGraph doesn't support padded tensors on Intel macs")
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             Some(Provider::CoreML)
         } else if cfg!(windows) {
             Some(Provider::DirectML)
@@ -228,6 +230,10 @@ pub async fn lama_start(app: tauri::AppHandle, cpu: bool) -> Result<String, Stri
             l.used = Instant::now();
             return Ok(l.lama.provider.name().to_string());
         }
+        if !lib.is_file() && model.is_file() {
+            // Intel Macs whose model came before 0.6.10: the runtime is fetched now, for next time
+            super::fillmodel::fetch_extras(&app);
+        }
         if !lib.is_file() || !model.is_file() {
             return Err(l!("Billedmodellen er ikke hentet.", "The image model has not been downloaded.").to_string());
         }
@@ -235,7 +241,10 @@ pub async fn lama_start(app: tauri::AppHandle, cpu: bool) -> Result<String, Stri
             return Err("lama: the runtime library doesn't match its checksum".into());
         }
         let env = runtime(&lib, &preload, None)?;
-        let p = if cpu { Provider::Cpu } else { Provider::gpu().ok_or("lama: no graphics card provider here")? };
+        // Intel Macs: no graphics card provider, so the processor at once – steadier than WebGPU on
+        // their graphics, and the way older macOS (no WebGPU) must go anyway
+        let intel_mac = cfg!(all(target_os = "macos", target_arch = "x86_64"));
+        let p = if cpu || intel_mac { Provider::Cpu } else { Provider::gpu().ok_or("lama: no graphics card provider here")? };
         let lama = open_checked(env, &model, p, Some(&cache))?;
         let name = lama.provider.name().to_string();
         *m = Some(Loaded { lama, used: Instant::now() });

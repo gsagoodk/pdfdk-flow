@@ -3171,11 +3171,12 @@ checksum = "df94ce210e5bc13cb6651479fa48d14f601d9858cfe0467f43ae157023b938d3"
 
 [[package]]
 name = "pdfdk-flow"
-version = "0.6.9"
+version = "0.6.10"
 dependencies = [
  "base64 0.22.1",
  "chrono",
  "dirs 5.0.1",
+ "flate2",
  "libloading 0.8.9",
  "llama-cpp-2",
  "machine-uid",
@@ -3192,6 +3193,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sys-locale",
+ "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
